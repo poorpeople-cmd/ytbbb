@@ -1,15 +1,13 @@
 
 
 
-
-
 name: Facebook Image Broadcaster
 
 on:
   workflow_dispatch:
     inputs:
       image_urls:
-        description: 'Image URL(s), comma se alag karein'
+        description: 'Image link ya repo ki file ka naam (comma se alag karein)'
         required: true
         type: string
       facebook_stream_key:
