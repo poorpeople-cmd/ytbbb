@@ -1,4 +1,3 @@
-
 // Image download karo aur Facebook Live par broadcast karo. Bas itna hi.
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
@@ -23,13 +22,21 @@ async function prepareImages() {
     for (const url of IMAGE_URLS) {
         try {
             console.log(`[*] Downloading: ${url}`);
-            const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            fs.writeFileSync('download.tmp', Buffer.from(await response.arrayBuffer()));
+            // Link ho to curl se download, warna repo mein rakhi file use hogi
+            let source = url;
+            if (/^https?:\/\//i.test(url)) {
+                execFileSync('curl', [
+                    '-fsSL', '--retry', '3', '--max-time', '60',
+                    '-A', 'Mozilla/5.0', '-o', 'download.tmp', url
+                ], { stdio: 'inherit' });
+                source = 'download.tmp';
+            } else if (!fs.existsSync(url)) {
+                throw new Error('file repo mein nahi mili');
+            }
 
             const frame = `frames/frame_${String(count + 1).padStart(3, '0')}.png`;
             execFileSync('ffmpeg', [
-                '-y', '-loglevel', 'error', '-i', 'download.tmp',
+                '-y', '-loglevel', 'error', '-i', source,
                 '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,format=rgb24',
                 '-frames:v', '1', frame
             ], { stdio: 'inherit' });
@@ -100,7 +107,6 @@ async function main() {
 }
 
 main();
-
 
 
 
