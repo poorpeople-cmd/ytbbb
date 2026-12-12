@@ -1,6 +1,4 @@
 
-
-
 // Image download karo aur Facebook Live par broadcast karo. Bas itna hi.
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
@@ -8,6 +6,8 @@ const { spawn, execFileSync } = require('child_process');
 const IMAGE_URLS = (process.env.IMAGE_URLS || '').split(',').map(u => u.trim()).filter(Boolean);
 const FB_KEY = (process.env.FACEBOOK_KEY || '').trim();
 const SECONDS_PER_IMAGE = parseInt(process.env.SECONDS_PER_IMAGE, 10) || 5;
+// GitHub job 6 ghante par band ho jata hai, is liye max 5.8 ghante
+const DURATION_HOURS = Math.min(parseFloat(process.env.DURATION_HOURS) || 1, 5.8);
 
 function stop(message) {
     console.error(`[ERROR] ${message}`);
@@ -56,6 +56,18 @@ function makeLoopVideo(count) {
     ], { stdio: 'inherit' });
 }
 
+let current = null;
+let finished = false;
+
+// Time poora hone par stream band
+function stopStream() {
+    console.log('[+] Time poora ho gaya. Broadcast band.');
+    finished = true;
+    if (current.exitCode !== null || current.signalCode !== null) process.exit(0);
+    current.kill('SIGINT');
+    setTimeout(() => current.kill('SIGKILL'), 10000);
+}
+
 // Video ko hamesha loop karke Facebook par bhejta hai
 function startStream() {
     console.log('[*] Facebook par broadcast shuru...');
@@ -66,7 +78,10 @@ function startStream() {
         '-f', 'flv', `rtmps://live-api-s.facebook.com:443/rtmp/${FB_KEY}`
     ], { stdio: 'inherit' });
 
+    current = ffmpeg;
+
     ffmpeg.on('close', (code) => {
+        if (finished) process.exit(0);
         console.log(`[!] Stream ruk gayi (code ${code}). 5 second baad dobara...`);
         setTimeout(startStream, 5000);
     });
@@ -79,11 +94,12 @@ async function main() {
     if (count === 0) stop('Koi bhi image download nahi hui.');
     console.log(`[+] ${count} image(s) ready.`);
     makeLoopVideo(count);
+    console.log(`[+] Broadcast ${DURATION_HOURS} ghante chalega.`);
     startStream();
+    setTimeout(stopStream, DURATION_HOURS * 3600 * 1000);
 }
 
 main();
-
 
 
 
