@@ -1,11 +1,11 @@
-// Image download karo aur Facebook Live par broadcast karo. Bas itna hi.
+// Chrome (Puppeteer) se image download karo, verify karo, aur Facebook Live par broadcast karo.
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
+const puppeteer = require('puppeteer');
 
 const IMAGE_URLS = (process.env.IMAGE_URLS || '').split(',').map(u => u.trim()).filter(Boolean);
 const FB_KEY = (process.env.FACEBOOK_KEY || '').trim();
 const SECONDS_PER_IMAGE = parseInt(process.env.SECONDS_PER_IMAGE, 10) || 5;
-// GitHub job 6 ghante par band ho jata hai, is liye max 5.8 ghante
 const DURATION_HOURS = Math.min(parseFloat(process.env.DURATION_HOURS) || 1, 5.8);
 
 function stop(message) {
@@ -13,38 +13,81 @@ function stop(message) {
     process.exit(1);
 }
 
-// Har image download karke 1280x720 frame banata hai (baqi jagah black)
+// Chrome ke zariye har image download aur verify karta hai
 async function prepareImages() {
     fs.mkdirSync('frames', { recursive: true });
     for (const file of fs.readdirSync('frames')) fs.unlinkSync(`frames/${file}`);
 
-    let count = 0;
-    for (const url of IMAGE_URLS) {
-        try {
-            console.log(`[*] Downloading: ${url}`);
-            // Link ho to curl se download, warna repo mein rakhi file use hogi
-            let source = url;
-            if (/^https?:\/\//i.test(url)) {
-                execFileSync('curl', [
-                    '-fsSL', '--retry', '3', '--max-time', '60',
-                    '-A', 'Mozilla/5.0', '-o', 'download.tmp', url
-                ], { stdio: 'inherit' });
-                source = 'download.tmp';
-            } else if (!fs.existsSync(url)) {
-                throw new Error('file repo mein nahi mili');
-            }
+    console.log('[*] Headless Chrome start ho raha hai...');
+    const browser = await puppeteer.launch({
+        headless: 'new',
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-blink-features=AutomationControlled'
+        ]
+    });
 
-            const frame = `frames/frame_${String(count + 1).padStart(3, '0')}.png`;
-            execFileSync('ffmpeg', [
-                '-y', '-loglevel', 'error', '-i', source,
-                '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,format=rgb24',
-                '-frames:v', '1', frame
-            ], { stdio: 'inherit' });
-            count++;
-        } catch (error) {
-            console.error(`[!] Yeh image load nahi hui: ${url} (${error.message})`);
+    let count = 0;
+
+    try {
+        const page = await browser.newPage();
+        await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
+
+        for (const url of IMAGE_URLS) {
+            try {
+                console.log(`[*] Chrome mein URL open ho raha hai: ${url}`);
+                let source = 'download.tmp';
+
+                if (/^https?:\/\//i.test(url)) {
+                    // Page load karke direct response capture karega
+                    const response = await page.goto(url, {
+                        waitUntil: 'networkidle2',
+                        timeout: 60000
+                    });
+
+                    if (!response || !response.ok()) {
+                        throw new Error(`HTTP Status ${response ? response.status() : 'No Response'}`);
+                    }
+
+                    const buffer = await response.buffer();
+
+                    // Check karein ke file asli image hai aur khali nahi hai
+                    if (!buffer || buffer.length < 1024) {
+                        throw new Error('Download hui file bohot chhoti ya corrupt hai');
+                    }
+
+                    fs.writeFileSync(source, buffer);
+                    console.log(`[+] Chrome ne image download kar li (${(buffer.length / 1024).toFixed(1)} KB)`);
+                } else {
+                    if (!fs.existsSync(url)) throw new Error('File repo mein nahi mili');
+                    source = url;
+                }
+
+                // FFmpeg se verify aur 1280x720 frame mein convert karein
+                const frame = `frames/frame_${String(count + 1).padStart(3, '0')}.png`;
+                execFileSync('ffmpeg', [
+                    '-y', '-loglevel', 'error', '-i', source,
+                    '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,format=rgb24',
+                    '-frames:v', '1', frame
+                ], { stdio: 'inherit' });
+
+                if (!fs.existsSync(frame) || fs.statSync(frame).size === 0) {
+                    throw new Error('Image frame render fail ho gaya');
+                }
+
+                console.log(`[✔] Image verify aur ready: ${frame}`);
+                count++;
+            } catch (error) {
+                console.error(`[!] Yeh image fail hui: ${url} -> (${error.message})`);
+            }
         }
+    } finally {
+        await browser.close();
+        console.log('[*] Chrome band kar diya gaya.');
     }
+
     return count;
 }
 
@@ -66,16 +109,16 @@ function makeLoopVideo(count) {
 let current = null;
 let finished = false;
 
-// Time poora hone par stream band
 function stopStream() {
     console.log('[+] Time poora ho gaya. Broadcast band.');
     finished = true;
-    if (current.exitCode !== null || current.signalCode !== null) process.exit(0);
-    current.kill('SIGINT');
-    setTimeout(() => current.kill('SIGKILL'), 10000);
+    if (current && (current.exitCode !== null || current.signalCode !== null)) process.exit(0);
+    if (current) {
+        current.kill('SIGINT');
+        setTimeout(() => current.kill('SIGKILL'), 10000);
+    }
 }
 
-// Video ko hamesha loop karke Facebook par bhejta hai
 function startStream() {
     console.log('[*] Facebook par broadcast shuru...');
     const ffmpeg = spawn('ffmpeg', [
@@ -98,8 +141,8 @@ async function main() {
     if (!FB_KEY) stop('Facebook stream key nahi di.');
     if (IMAGE_URLS.length === 0) stop('Image URL nahi diya.');
     const count = await prepareImages();
-    if (count === 0) stop('Koi bhi image download nahi hui.');
-    console.log(`[+] ${count} image(s) ready.`);
+    if (count === 0) stop('Koi bhi image download nahi hui. Broadcast cancel.');
+    console.log(`[+] Total ${count} image(s) verified aur ready.`);
     makeLoopVideo(count);
     console.log(`[+] Broadcast ${DURATION_HOURS} ghante chalega.`);
     startStream();
@@ -107,6 +150,125 @@ async function main() {
 }
 
 main();
+
+
+
+
+
+
+
+
+
+
+// // Image download karo aur Facebook Live par broadcast karo. Bas itna hi.
+// const fs = require('fs');
+// const { spawn, execFileSync } = require('child_process');
+
+// const IMAGE_URLS = (process.env.IMAGE_URLS || '').split(',').map(u => u.trim()).filter(Boolean);
+// const FB_KEY = (process.env.FACEBOOK_KEY || '').trim();
+// const SECONDS_PER_IMAGE = parseInt(process.env.SECONDS_PER_IMAGE, 10) || 5;
+// // GitHub job 6 ghante par band ho jata hai, is liye max 5.8 ghante
+// const DURATION_HOURS = Math.min(parseFloat(process.env.DURATION_HOURS) || 1, 5.8);
+
+// function stop(message) {
+//     console.error(`[ERROR] ${message}`);
+//     process.exit(1);
+// }
+
+// // Har image download karke 1280x720 frame banata hai (baqi jagah black)
+// async function prepareImages() {
+//     fs.mkdirSync('frames', { recursive: true });
+//     for (const file of fs.readdirSync('frames')) fs.unlinkSync(`frames/${file}`);
+
+//     let count = 0;
+//     for (const url of IMAGE_URLS) {
+//         try {
+//             console.log(`[*] Downloading: ${url}`);
+//             // Link ho to curl se download, warna repo mein rakhi file use hogi
+//             let source = url;
+//             if (/^https?:\/\//i.test(url)) {
+//                 execFileSync('curl', [
+//                     '-fsSL', '--retry', '3', '--max-time', '60',
+//                     '-A', 'Mozilla/5.0', '-o', 'download.tmp', url
+//                 ], { stdio: 'inherit' });
+//                 source = 'download.tmp';
+//             } else if (!fs.existsSync(url)) {
+//                 throw new Error('file repo mein nahi mili');
+//             }
+
+//             const frame = `frames/frame_${String(count + 1).padStart(3, '0')}.png`;
+//             execFileSync('ffmpeg', [
+//                 '-y', '-loglevel', 'error', '-i', source,
+//                 '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,format=rgb24',
+//                 '-frames:v', '1', frame
+//             ], { stdio: 'inherit' });
+//             count++;
+//         } catch (error) {
+//             console.error(`[!] Yeh image load nahi hui: ${url} (${error.message})`);
+//         }
+//     }
+//     return count;
+// }
+
+// // Saari images ki ek chhoti video banata hai (silent audio ke sath, Facebook ko audio chahiye)
+// function makeLoopVideo(count) {
+//     console.log('[*] Video tayyar ho rahi hai...');
+//     execFileSync('ffmpeg', [
+//         '-y', '-loglevel', 'error',
+//         '-framerate', `1/${SECONDS_PER_IMAGE}`, '-i', 'frames/frame_%03d.png',
+//         '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+//         '-vf', 'fps=30,format=yuv420p',
+//         '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage',
+//         '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k', '-g', '60',
+//         '-c:a', 'aac', '-b:a', '128k',
+//         '-t', String(count * SECONDS_PER_IMAGE), 'loop.mp4'
+//     ], { stdio: 'inherit' });
+// }
+
+// let current = null;
+// let finished = false;
+
+// // Time poora hone par stream band
+// function stopStream() {
+//     console.log('[+] Time poora ho gaya. Broadcast band.');
+//     finished = true;
+//     if (current.exitCode !== null || current.signalCode !== null) process.exit(0);
+//     current.kill('SIGINT');
+//     setTimeout(() => current.kill('SIGKILL'), 10000);
+// }
+
+// // Video ko hamesha loop karke Facebook par bhejta hai
+// function startStream() {
+//     console.log('[*] Facebook par broadcast shuru...');
+//     const ffmpeg = spawn('ffmpeg', [
+//         '-loglevel', 'warning',
+//         '-re', '-stream_loop', '-1', '-i', 'loop.mp4',
+//         '-c', 'copy',
+//         '-f', 'flv', `rtmps://live-api-s.facebook.com:443/rtmp/${FB_KEY}`
+//     ], { stdio: 'inherit' });
+
+//     current = ffmpeg;
+
+//     ffmpeg.on('close', (code) => {
+//         if (finished) process.exit(0);
+//         console.log(`[!] Stream ruk gayi (code ${code}). 5 second baad dobara...`);
+//         setTimeout(startStream, 5000);
+//     });
+// }
+
+// async function main() {
+//     if (!FB_KEY) stop('Facebook stream key nahi di.');
+//     if (IMAGE_URLS.length === 0) stop('Image URL nahi diya.');
+//     const count = await prepareImages();
+//     if (count === 0) stop('Koi bhi image download nahi hui.');
+//     console.log(`[+] ${count} image(s) ready.`);
+//     makeLoopVideo(count);
+//     console.log(`[+] Broadcast ${DURATION_HOURS} ghante chalega.`);
+//     startStream();
+//     setTimeout(stopStream, DURATION_HOURS * 3600 * 1000);
+// }
+
+// main();
 
 
 
