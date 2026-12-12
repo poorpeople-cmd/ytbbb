@@ -3,9 +3,6 @@
 
 
 
-
-
-
 name: Facebook Image Broadcaster
 
 on:
@@ -24,6 +21,11 @@ on:
         required: true
         type: string
         default: '5'
+      duration_hours:
+        description: 'Kitne ghante chalana hai (max 5.8). Misal: 1, 2.5, 4'
+        required: true
+        type: string
+        default: '1'
 
 permissions:
   contents: read
@@ -55,9 +57,8 @@ jobs:
           IMAGE_URLS: ${{ github.event.inputs.image_urls }}
           FACEBOOK_KEY: ${{ github.event.inputs.facebook_stream_key }}
           SECONDS_PER_IMAGE: ${{ github.event.inputs.seconds_per_image }}
+          DURATION_HOURS: ${{ github.event.inputs.duration_hours }}
         run: node stream.js
-
-
 
 
 
