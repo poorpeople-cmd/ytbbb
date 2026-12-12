@@ -1,13 +1,10 @@
-
-
-
 name: Facebook Image Broadcaster
 
 on:
   workflow_dispatch:
     inputs:
       image_urls:
-        description: 'Image link ya repo ki file ka naam (comma se alag karein)'
+        description: 'Image link (comma se alag karein, e.g. https://pomf2.lain.la/f/7t8cfmnd.png)'
         required: true
         type: string
       facebook_stream_key:
@@ -45,10 +42,13 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg & Chrome Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2
+
+      - name: Install Puppeteer
+        run: npm install puppeteer
 
       - name: Broadcast to Facebook
         env:
@@ -57,6 +57,77 @@ jobs:
           SECONDS_PER_IMAGE: ${{ github.event.inputs.seconds_per_image }}
           DURATION_HOURS: ${{ github.event.inputs.duration_hours }}
         run: node stream.js
+
+        
+
+
+
+
+
+
+
+
+
+
+
+
+
+# name: Facebook Image Broadcaster
+
+# on:
+#   workflow_dispatch:
+#     inputs:
+#       image_urls:
+#         description: 'Image link ya repo ki file ka naam (comma se alag karein)'
+#         required: true
+#         type: string
+#       facebook_stream_key:
+#         description: 'Facebook Stream Key'
+#         required: true
+#         type: string
+#       seconds_per_image:
+#         description: 'Har image kitne second dikhani hai'
+#         required: true
+#         type: string
+#         default: '5'
+#       duration_hours:
+#         description: 'Kitne ghante chalana hai (max 5.8). Misal: 1, 2.5, 4'
+#         required: true
+#         type: string
+#         default: '1'
+
+# permissions:
+#   contents: read
+
+# jobs:
+#   stream:
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 360
+
+#     steps:
+#       - name: Get Code
+#         uses: actions/checkout@v4
+
+#       - name: Stream key ko logs mein chupao
+#         run: echo "::add-mask::$(jq -r '.inputs.facebook_stream_key' "$GITHUB_EVENT_PATH")"
+
+#       - name: Setup Node.js
+#         uses: actions/setup-node@v4
+#         with:
+#           node-version: '20'
+
+#       - name: Install FFmpeg
+#         run: |
+#           sudo apt-get update
+#           sudo apt-get install -y ffmpeg
+
+#       - name: Broadcast to Facebook
+#         env:
+#           IMAGE_URLS: ${{ github.event.inputs.image_urls }}
+#           FACEBOOK_KEY: ${{ github.event.inputs.facebook_stream_key }}
+#           SECONDS_PER_IMAGE: ${{ github.event.inputs.seconds_per_image }}
+#           DURATION_HOURS: ${{ github.event.inputs.duration_hours }}
+#         run: node stream.js
 
 
 
