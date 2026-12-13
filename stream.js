@@ -119,17 +119,51 @@ async function prepareImages() {
 }
 
 // Images ka loop video banata hai (selected audio ke sath, ya silent audio ke sath)
+// Audio file ki exact duration (seconds) nikalta hai
+function getAudioDuration(audioPath) {
+    try {
+        const out = execFileSync('ffprobe', [
+            '-v', 'error',
+            '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1',
+            audioPath
+        ], { encoding: 'utf8' }).trim();
+        const sec = parseFloat(out);
+        return (!isNaN(sec) && sec > 0) ? sec : null;
+    } catch {
+        return null;
+    }
+}
+
+// Images ka loop video banata hai (poori audio length ke mutabiq taake audio beech mein cut na ho)
 function makeLoopVideo(count, audioPath) {
     console.log('[*] Video tayyar ho rahi hai...');
 
-    // Agar audio file select ki hai to usay loop par lagaye, warna silent audio
+    // Agar bohot bara number ghalti se dala ho to safe limit (max 3600 sec) par rakhe
+    const safeSecPerImg = Math.min(Math.max(SECONDS_PER_IMAGE, 1), 3600);
+    const imagesTotalSec = count * safeSecPerImg;
+
+    let targetDuration = imagesTotalSec;
+    if (audioPath) {
+        const audioDuration = getAudioDuration(audioPath);
+        if (audioDuration) {
+            console.log(`[+] Audio duration: ${audioDuration.toFixed(2)} seconds`);
+            // Video kam az kam poori audio jitni lambi banegi taake audio cut na ho
+            targetDuration = Math.max(imagesTotalSec, audioDuration);
+        }
+    }
+
+    const videoInputArgs = count === 1
+        ? ['-loop', '1', '-i', 'frames/frame_001.png']
+        : ['-stream_loop', '-1', '-framerate', `1/${safeSecPerImg}`, '-i', 'frames/frame_%03d.png'];
+
     const audioInputArgs = audioPath
         ? ['-stream_loop', '-1', '-i', audioPath]
         : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100'];
 
     execFileSync('ffmpeg', [
         '-y', '-loglevel', 'error',
-        '-framerate', `1/${SECONDS_PER_IMAGE}`, '-i', 'frames/frame_%03d.png',
+        ...videoInputArgs,
         ...audioInputArgs,
         '-map', '0:v:0',
         '-map', '1:a:0',
@@ -137,7 +171,7 @@ function makeLoopVideo(count, audioPath) {
         '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage',
         '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k', '-g', '60',
         '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
-        '-t', String(count * SECONDS_PER_IMAGE), 'loop.mp4'
+        '-t', String(targetDuration), 'loop.mp4'
     ], { stdio: 'inherit' });
 }
 
