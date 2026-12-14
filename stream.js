@@ -1,14 +1,22 @@
 
 
 
-// Chrome (Puppeteer) se image download karo, aud_haha folder se audio lagao, aur Facebook Live par broadcast karo.
+
+
+
+
+
+
+// Chrome (Puppeteer) se image download karo, aud_haha folder se audio lagao, aur Facebook / YouTube / dono par broadcast karo.
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const puppeteer = require('puppeteer');
 
 const IMAGE_URLS = (process.env.IMAGE_URLS || '').split(',').map(u => u.trim()).filter(Boolean);
+const PLATFORM = (process.env.PLATFORM || 'facebook').trim().toLowerCase();
 const FB_KEY = (process.env.FACEBOOK_KEY || '').trim();
+const YT_KEY = (process.env.YOUTUBE_KEY || '').trim();
 const SECONDS_PER_IMAGE = parseInt(process.env.SECONDS_PER_IMAGE, 10) || 5;
 const DURATION_HOURS = Math.min(parseFloat(process.env.DURATION_HOURS) || 1, 5.8);
 const AUDIO_NUMBER = (process.env.AUDIO_NUMBER || '').trim();
@@ -16,6 +24,27 @@ const AUDIO_NUMBER = (process.env.AUDIO_NUMBER || '').trim();
 function stop(message) {
     console.error(`[ERROR] ${message}`);
     process.exit(1);
+}
+
+// Platform ke hisab se broadcast destinations banata hai
+function getTargets() {
+    if (!['facebook', 'youtube', 'both'].includes(PLATFORM)) {
+        stop(`Platform "${PLATFORM}" ghalat hai. facebook, youtube ya both likhein.`);
+    }
+
+    const targets = [];
+
+    if (PLATFORM === 'facebook' || PLATFORM === 'both') {
+        if (!FB_KEY) stop('Facebook stream key nahi di.');
+        targets.push({ name: 'Facebook', url: `rtmps://live-api-s.facebook.com:443/rtmp/${FB_KEY}` });
+    }
+
+    if (PLATFORM === 'youtube' || PLATFORM === 'both') {
+        if (!YT_KEY) stop('YouTube stream key nahi di.');
+        targets.push({ name: 'YouTube', url: `rtmps://a.rtmps.youtube.com:443/live2/${YT_KEY}` });
+    }
+
+    return targets;
 }
 
 // aud_haha folder mein number ke hisab se audio file dhoondhta hai (1.mp3, 1.wav, 1.m4a, etc.)
@@ -118,7 +147,6 @@ async function prepareImages() {
     return count;
 }
 
-// Images ka loop video banata hai (selected audio ke sath, ya silent audio ke sath)
 // Audio file ki exact duration (seconds) nikalta hai
 function getAudioDuration(audioPath) {
     try {
@@ -169,45 +197,55 @@ function makeLoopVideo(count, audioPath) {
         '-map', '1:a:0',
         '-vf', 'fps=30,format=yuv420p',
         '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage',
-        '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k', '-g', '60',
+        // Constant bitrate: still image par bhi YouTube "low bitrate" warning na de
+        '-b:v', '2500k', '-minrate', '2500k', '-maxrate', '2500k', '-bufsize', '5000k',
+        '-x264-params', 'nal-hrd=cbr', '-g', '60',
         '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
         '-t', String(targetDuration), 'loop.mp4'
     ], { stdio: 'inherit' });
 }
 
-let current = null;
+const running = new Map(); // platform name -> ffmpeg process
 let finished = false;
 
-function stopStream() {
+function stopStreams() {
     console.log('[+] Time poora ho gaya. Broadcast band.');
     finished = true;
-    if (current && (current.exitCode !== null || current.signalCode !== null)) process.exit(0);
-    if (current) {
-        current.kill('SIGINT');
-        setTimeout(() => current.kill('SIGKILL'), 10000);
-    }
+    if (running.size === 0) process.exit(0);
+    for (const ffmpeg of running.values()) ffmpeg.kill('SIGINT');
+    setTimeout(() => {
+        for (const ffmpeg of running.values()) ffmpeg.kill('SIGKILL');
+        process.exit(0);
+    }, 10000);
 }
 
-function startStream() {
-    console.log('[*] Facebook par broadcast shuru...');
+// Har platform ka alag ffmpeg: ek ruk jaye to doosra chalta rehta hai
+function startStream(target) {
+    if (finished) return;
+    console.log(`[*] ${target.name} par broadcast shuru...`);
+
     const ffmpeg = spawn('ffmpeg', [
         '-loglevel', 'warning',
         '-re', '-stream_loop', '-1', '-i', 'loop.mp4',
         '-c', 'copy',
-        '-f', 'flv', `rtmps://live-api-s.facebook.com:443/rtmp/${FB_KEY}`
+        '-f', 'flv', target.url
     ], { stdio: 'inherit' });
 
-    current = ffmpeg;
+    running.set(target.name, ffmpeg);
 
     ffmpeg.on('close', (code) => {
-        if (finished) process.exit(0);
-        console.log(`[!] Stream ruk gayi (code ${code}). 5 second baad dobara...`);
-        setTimeout(startStream, 5000);
+        running.delete(target.name);
+        if (finished) {
+            if (running.size === 0) process.exit(0);
+            return;
+        }
+        console.log(`[!] ${target.name} stream ruk gayi (code ${code}). 5 second baad dobara...`);
+        setTimeout(() => startStream(target), 5000);
     });
 }
 
 async function main() {
-    if (!FB_KEY) stop('Facebook stream key nahi di.');
+    const targets = getTargets();
     if (IMAGE_URLS.length === 0) stop('Image URL nahi diya.');
 
     // Broadcast shuru karne se pehle audio check kar lein
@@ -218,12 +256,260 @@ async function main() {
     console.log(`[+] Total ${count} image(s) verified aur ready.`);
 
     makeLoopVideo(count, audioPath);
-    console.log(`[+] Broadcast ${DURATION_HOURS} ghante chalega.`);
-    startStream();
-    setTimeout(stopStream, DURATION_HOURS * 3600 * 1000);
+    console.log(`[+] Broadcast ${DURATION_HOURS} ghante chalega (${targets.map(t => t.name).join(' + ')}).`);
+    targets.forEach(startStream);
+    setTimeout(stopStreams, DURATION_HOURS * 3600 * 1000);
 }
 
 main();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ================= Alhamdullah good , iss me youtube k liyee bey live setup add karty hai ==========================
+
+
+
+// // Chrome (Puppeteer) se image download karo, aud_haha folder se audio lagao, aur Facebook Live par broadcast karo.
+// const fs = require('fs');
+// const path = require('path');
+// const { spawn, execFileSync } = require('child_process');
+// const puppeteer = require('puppeteer');
+
+// const IMAGE_URLS = (process.env.IMAGE_URLS || '').split(',').map(u => u.trim()).filter(Boolean);
+// const FB_KEY = (process.env.FACEBOOK_KEY || '').trim();
+// const SECONDS_PER_IMAGE = parseInt(process.env.SECONDS_PER_IMAGE, 10) || 5;
+// const DURATION_HOURS = Math.min(parseFloat(process.env.DURATION_HOURS) || 1, 5.8);
+// const AUDIO_NUMBER = (process.env.AUDIO_NUMBER || '').trim();
+
+// function stop(message) {
+//     console.error(`[ERROR] ${message}`);
+//     process.exit(1);
+// }
+
+// // aud_haha folder mein number ke hisab se audio file dhoondhta hai (1.mp3, 1.wav, 1.m4a, etc.)
+// function findAudioFile(num) {
+//     if (!num || num === '0') return null;
+
+//     const folder = path.join(__dirname, 'aud_haha');
+//     if (!fs.existsSync(folder)) {
+//         stop('Repo mein "aud_haha" folder nahi mila!');
+//     }
+
+//     const allowedExts = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.wma'];
+//     const files = fs.readdirSync(folder);
+
+//     const matched = files.find(file => {
+//         const parsed = path.parse(file);
+//         return parsed.name === num && allowedExts.includes(parsed.ext.toLowerCase());
+//     });
+
+//     if (!matched) {
+//         stop(`"aud_haha" folder mein number "${num}" ki koi audio file nahi mili! (Available files: ${files.join(', ') || 'None'})`);
+//     }
+
+//     const fullPath = path.join(folder, matched);
+//     console.log(`[✔] Audio file mil gayi: aud_haha/${matched}`);
+//     return fullPath;
+// }
+
+// // Chrome ke zariye har image download aur verify karta hai
+// async function prepareImages() {
+//     fs.mkdirSync('frames', { recursive: true });
+//     for (const file of fs.readdirSync('frames')) fs.unlinkSync(`frames/${file}`);
+
+//     console.log('[*] Headless Chrome start ho raha hai...');
+//     const browser = await puppeteer.launch({
+//         headless: 'new',
+//         args: [
+//             '--no-sandbox',
+//             '--disable-setuid-sandbox',
+//             '--disable-dev-shm-usage',
+//             '--disable-blink-features=AutomationControlled'
+//         ]
+//     });
+
+//     let count = 0;
+
+//     try {
+//         const page = await browser.newPage();
+//         await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
+
+//         for (const url of IMAGE_URLS) {
+//             try {
+//                 console.log(`[*] Chrome mein URL open ho raha hai: ${url}`);
+//                 let source = 'download.tmp';
+
+//                 if (/^https?:\/\//i.test(url)) {
+//                     const response = await page.goto(url, {
+//                         waitUntil: 'networkidle2',
+//                         timeout: 60000
+//                     });
+
+//                     if (!response || !response.ok()) {
+//                         throw new Error(`HTTP Status ${response ? response.status() : 'No Response'}`);
+//                     }
+
+//                     const buffer = await response.buffer();
+//                     if (!buffer || buffer.length < 1024) {
+//                         throw new Error('Download hui file bohot chhoti ya corrupt hai');
+//                     }
+
+//                     fs.writeFileSync(source, buffer);
+//                     console.log(`[+] Chrome ne image download kar li (${(buffer.length / 1024).toFixed(1)} KB)`);
+//                 } else {
+//                     if (!fs.existsSync(url)) throw new Error('File repo mein nahi mili');
+//                     source = url;
+//                 }
+
+//                 const frame = `frames/frame_${String(count + 1).padStart(3, '0')}.png`;
+//                 execFileSync('ffmpeg', [
+//                     '-y', '-loglevel', 'error', '-i', source,
+//                     '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black,format=rgb24',
+//                     '-frames:v', '1', frame
+//                 ], { stdio: 'inherit' });
+
+//                 if (!fs.existsSync(frame) || fs.statSync(frame).size === 0) {
+//                     throw new Error('Image frame render fail ho gaya');
+//                 }
+
+//                 console.log(`[✔] Image verify aur ready: ${frame}`);
+//                 count++;
+//             } catch (error) {
+//                 console.error(`[!] Yeh image fail hui: ${url} -> (${error.message})`);
+//             }
+//         }
+//     } finally {
+//         await browser.close();
+//         console.log('[*] Chrome band kar diya gaya.');
+//     }
+
+//     return count;
+// }
+
+// // Images ka loop video banata hai (selected audio ke sath, ya silent audio ke sath)
+// // Audio file ki exact duration (seconds) nikalta hai
+// function getAudioDuration(audioPath) {
+//     try {
+//         const out = execFileSync('ffprobe', [
+//             '-v', 'error',
+//             '-show_entries', 'format=duration',
+//             '-of', 'default=noprint_wrappers=1:nokey=1',
+//             audioPath
+//         ], { encoding: 'utf8' }).trim();
+//         const sec = parseFloat(out);
+//         return (!isNaN(sec) && sec > 0) ? sec : null;
+//     } catch {
+//         return null;
+//     }
+// }
+
+// // Images ka loop video banata hai (poori audio length ke mutabiq taake audio beech mein cut na ho)
+// function makeLoopVideo(count, audioPath) {
+//     console.log('[*] Video tayyar ho rahi hai...');
+
+//     // Agar bohot bara number ghalti se dala ho to safe limit (max 3600 sec) par rakhe
+//     const safeSecPerImg = Math.min(Math.max(SECONDS_PER_IMAGE, 1), 3600);
+//     const imagesTotalSec = count * safeSecPerImg;
+
+//     let targetDuration = imagesTotalSec;
+//     if (audioPath) {
+//         const audioDuration = getAudioDuration(audioPath);
+//         if (audioDuration) {
+//             console.log(`[+] Audio duration: ${audioDuration.toFixed(2)} seconds`);
+//             // Video kam az kam poori audio jitni lambi banegi taake audio cut na ho
+//             targetDuration = Math.max(imagesTotalSec, audioDuration);
+//         }
+//     }
+
+//     const videoInputArgs = count === 1
+//         ? ['-loop', '1', '-i', 'frames/frame_001.png']
+//         : ['-stream_loop', '-1', '-framerate', `1/${safeSecPerImg}`, '-i', 'frames/frame_%03d.png'];
+
+//     const audioInputArgs = audioPath
+//         ? ['-stream_loop', '-1', '-i', audioPath]
+//         : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100'];
+
+//     execFileSync('ffmpeg', [
+//         '-y', '-loglevel', 'error',
+//         ...videoInputArgs,
+//         ...audioInputArgs,
+//         '-map', '0:v:0',
+//         '-map', '1:a:0',
+//         '-vf', 'fps=30,format=yuv420p',
+//         '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage',
+//         '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k', '-g', '60',
+//         '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+//         '-t', String(targetDuration), 'loop.mp4'
+//     ], { stdio: 'inherit' });
+// }
+
+// let current = null;
+// let finished = false;
+
+// function stopStream() {
+//     console.log('[+] Time poora ho gaya. Broadcast band.');
+//     finished = true;
+//     if (current && (current.exitCode !== null || current.signalCode !== null)) process.exit(0);
+//     if (current) {
+//         current.kill('SIGINT');
+//         setTimeout(() => current.kill('SIGKILL'), 10000);
+//     }
+// }
+
+// function startStream() {
+//     console.log('[*] Facebook par broadcast shuru...');
+//     const ffmpeg = spawn('ffmpeg', [
+//         '-loglevel', 'warning',
+//         '-re', '-stream_loop', '-1', '-i', 'loop.mp4',
+//         '-c', 'copy',
+//         '-f', 'flv', `rtmps://live-api-s.facebook.com:443/rtmp/${FB_KEY}`
+//     ], { stdio: 'inherit' });
+
+//     current = ffmpeg;
+
+//     ffmpeg.on('close', (code) => {
+//         if (finished) process.exit(0);
+//         console.log(`[!] Stream ruk gayi (code ${code}). 5 second baad dobara...`);
+//         setTimeout(startStream, 5000);
+//     });
+// }
+
+// async function main() {
+//     if (!FB_KEY) stop('Facebook stream key nahi di.');
+//     if (IMAGE_URLS.length === 0) stop('Image URL nahi diya.');
+
+//     // Broadcast shuru karne se pehle audio check kar lein
+//     const audioPath = findAudioFile(AUDIO_NUMBER);
+
+//     const count = await prepareImages();
+//     if (count === 0) stop('Koi bhi image download nahi hui. Broadcast cancel.');
+//     console.log(`[+] Total ${count} image(s) verified aur ready.`);
+
+//     makeLoopVideo(count, audioPath);
+//     console.log(`[+] Broadcast ${DURATION_HOURS} ghante chalega.`);
+//     startStream();
+//     setTimeout(stopStream, DURATION_HOURS * 3600 * 1000);
+// }
+
+// main();
 
 
 
